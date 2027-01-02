@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="icona.png">
+<link rel="icon" type="image/png" href="icona.png">
+<title>Pagina privata</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+html{background:#111}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;justify-content:flex-end;color:light-dark(#111,#fff);font:16px/1.42 system-ui,-apple-system,"Segoe UI",sans-serif}
+.segno{flex:1;display:grid;place-items:center;min-height:180px;padding-top:env(safe-area-inset-top)}
+.segno svg{width:min(52vw,220px);fill:none;stroke:#d4ff1f;stroke-width:9;stroke-linecap:round;stroke-linejoin:round}.segno circle{fill:#fff;stroke:none}
+@media(prefers-reduced-motion:no-preference){.segno path{stroke-dasharray:1;animation:corri 1.4s cubic-bezier(.5,0,.2,1) both}form{animation:sali .35s cubic-bezier(.2,.85,.25,1)}@keyframes corri{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}@keyframes sali{from{transform:translateY(60px);opacity:0}}}
+form{width:100%;max-width:520px;margin:0 auto;background:light-dark(#fff,#1c1c1c);border-radius:20px 20px 0 0;padding:28px 24px calc(24px + env(safe-area-inset-bottom))}
+form[hidden]{display:none}
+h1{font:italic 900 42px/.9 "Avenir Next Condensed","Roboto Condensed",sans-serif-condensed,Bahnschrift,"Arial Narrow",system-ui,sans-serif;font-stretch:condensed;text-transform:uppercase;letter-spacing:-.015em;margin:0 0 20px}
+label{display:block;font-weight:600}label:has([type=checkbox]){font-weight:400;display:flex;align-items:center;gap:10px;min-height:44px}
+input[type=checkbox]{width:22px;height:22px;accent-color:#111;margin:0}
+input[type=password]{width:100%;font:inherit;font-size:18px;padding:14px 16px;margin:8px 0 10px;border-radius:8px;border:1.5px solid light-dark(#8b94a1,#626d7d);background:transparent;color:inherit}
+button{width:100%;font:inherit;font-size:18px;font-weight:700;min-height:54px;margin-top:12px;border:0;border-radius:99px;background:light-dark(#111,#d4ff1f);color:light-dark(#fff,#111)}
+button:disabled{opacity:.65}
+:focus-visible{outline:3px solid light-dark(#1d5bd0,#8db5ff);outline-offset:2px}
+#esito{margin:14px 0 0;min-height:1.42em}
+@media(min-width:700px){body{justify-content:center}.segno{flex:none;height:260px}form{border-radius:0}}
+</style>
+</head>
+<body>
+<div class="segno" aria-hidden="true"><svg viewBox="0 0 120 120"><path pathLength="1" d="M34 104H74a19 19 0 0 0 0-38H46a19 19 0 0 1 0-38H84"/><circle cx="92" cy="28" r="11"/></svg></div>
+<form hidden>
+<h1>Pagina privata</h1>
+<input type="text" autocomplete="username" value="dashboard" hidden>
+<label for="p">Password</label>
+<input id="p" type="password" autocomplete="current-password" required>
+<label><input id="ricorda" type="checkbox" checked> Ricorda su questo dispositivo</label>
+<button>Apri</button>
+<p id="esito" role="status"></p>
+</form>
+<script>
+(() => {
+  const GIRI = 600000, modulo = document.querySelector("form"), esito = document.getElementById("esito");
+  // la chiave ricordata resta nel browser e non e' esportabile
+  const archivio = (modo, f) => new Promise((si, no) => {
+    const a = indexedDB.open("dashboard", 1);
+    a.onupgradeneeded = () => a.result.createObjectStore("chiavi");
+    a.onerror = () => no(a.error);
+    a.onsuccess = () => { const r = f(a.result.transaction("chiavi", modo).objectStore("chiavi")); r.onsuccess = () => si(r.result); r.onerror = () => no(r.error); };
+  });
+  const scarica = async () => {
+    const r = await fetch("dati.bin?t=" + Date.now(), {cache: "no-store"});
+    if (!r.ok) throw new Error("rete");
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  const apri = async (d, chiave) => {
+    const chiaro = await crypto.subtle.decrypt({name: "AES-GCM", iv: d.slice(16, 28)}, chiave, d.slice(28));
+    return new Response(new Blob([chiaro]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  };
+  let visti, chiaveAperta;
+  const mostra = (html, d, chiave) => {
+    const y = visti ? scrollY : 0;
+    visti = d; chiaveAperta = chiave;
+    document.open(); document.write(html); document.close();
+    if (y) scrollTo(0, y);
+  };
+
+  /* Sincronizzazione: la pagina avvia l'aggiornamento su GitHub, aspetta che finisca e mostra i dati nuovi.
+     Il permesso arriva dalla pagina decifrata; qui non c'e' nulla di riservato. */
+  const PAUSA = window.SINC_PAUSA || 3000, RECENTE = 3e5, sinc = window.sinc = {fase: "", testo: ""};
+  let av, avvisa, ultima, attiva = false;
+  const dice = (fase, testo) => { sinc.fase = fase; sinc.testo = testo; avvisa?.(); };
+  const gh = async (percorso, corpo, grezzo) => {
+    const r = await fetch("https://api.github.com/repos/" + percorso, {cache: "no-store", method: corpo ? "POST" : "GET", body: corpo && JSON.stringify(corpo),
+      headers: {Authorization: "Bearer " + av.token, Accept: `application/vnd.github${grezzo ? ".raw" : ""}+json`}});
+    if (!r.ok) throw Object.assign(new Error("GitHub " + r.status), {codice: r.status});
+    if (grezzo) return new Uint8Array(await r.arrayBuffer());
+    const t = await r.text(); return t ? JSON.parse(t) : null;
+  };
+  const impronta = async d => { // la stessa che usa GitHub per riconoscere un file
+    const t = new TextEncoder().encode(`blob ${d.length}\0`), u = new Uint8Array(t.length + d.length);
+    u.set(t); u.set(d, t.length);
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-1", u))].map(b => b.toString(16).padStart(2, "0")).join("");
+  };
+  const novita = async () => { // legge dal repository: il sito pubblico arriva con un po' di ritardo
+    const f = (await gh(`${av.pagina}/contents/?ref=${av.ramo}`)).find(x => x.name === "dati.bin");
+    if (!f || f.sha === await impronta(visti)) return;
+    const d = await gh(`${av.pagina}/git/blobs/${f.sha}`, null, true);
+    mostra(await apri(d, chiaveAperta), d, chiaveAperta);
+  };
+  const esecuzione = async () => (await gh(`${av.motore}/actions/workflows/aggiorna.yml/runs?per_page=1`)).workflow_runs[0];
+  const attendi = async prima => {
+    for (let giro = 0, errori = 0; giro < 80; giro++) {
+      await new Promise(r => setTimeout(r, PAUSA));
+      let e;
+      try { e = await esecuzione(); errori = 0; }
+      catch (x) { if (x.codice === 401 || ++errori > 4) throw x; continue; } // il telefono puo' perdere la rete per un attimo
+      if (e && e.id !== prima && e.status === "completed") {
+        if (e.conclusion !== "success") throw new Error("esecuzione");
+        return e;
+      }
+    }
+    throw new Error("attesa");
+  };
+  sinc.ora = async richiesta => {
+    if (!av || attiva) return;
+    attiva = true; const corsa = ultima;
+    try {
+      dice("corso", "Cerco nuove corse…");
+      await novita();
+      let e = await esecuzione();
+      const inCorso = e && e.status !== "completed";
+      if (inCorso || richiesta || !e || e.conclusion !== "success" || Date.now() - Date.parse(e.updated_at) > RECENTE) {
+        dice("corso", "Scarico da Garmin, circa un minuto…");
+        if (!inCorso) await gh(`${av.motore}/actions/workflows/aggiorna.yml/dispatches`, {ref: "main"});
+        e = await attendi(inCorso ? null : e?.id);
+        await novita();
+      }
+      const ora = new Date(e.updated_at).toLocaleTimeString("it-IT", {hour: "2-digit", minute: "2-digit"});
+      dice("ok", ultima !== corsa ? "Nuova corsa caricata" : `Nessuna corsa nuova alle ${ora}`);
+    } catch (x) {
+      dice("errore", x.codice === 401 || x.codice === 403 || x.codice === 404 ? "Il permesso per sincronizzare non è più valido"
+        : x.name === "OperationError" ? "La password è cambiata: ricarica la pagina"
+        : x.message === "esecuzione" ? "Aggiornamento non riuscito, riprova più tardi"
+        : x.message === "attesa" ? "GitHub è lento: riprova tra poco" : "Connessione assente, riprova");
+    } finally { attiva = false; }
+  };
+  sinc.collega = (dove, quandoCambia, corsa) => { // chiamata dalla pagina ogni volta che viene mostrata
+    const prima = !av;
+    av = dove; avvisa = quandoCambia; ultima = corsa;
+    if (prima) sinc.ora(false); else avvisa();
+  };
+  const chiedi = testo => { modulo.hidden = false; esito.textContent = testo || ""; };
+
+  modulo.addEventListener("submit", async e => {
+    e.preventDefault();
+    const b = modulo.querySelector("button"); b.disabled = true; esito.textContent = "Apro…";
+    try {
+      const d = await scarica();
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(document.getElementById("p").value), "PBKDF2", false, ["deriveKey"]);
+      const chiave = await crypto.subtle.deriveKey({name: "PBKDF2", hash: "SHA-256", salt: d.slice(0, 16), iterations: GIRI}, base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+      const html = await apri(d, chiave);
+      if (document.getElementById("ricorda").checked) await archivio("readwrite", s => s.put(chiave, "k")).catch(() => {});
+      mostra(html, d, chiave);
+    } catch (x) {
+      b.disabled = false;
+      esito.textContent = x.name === "OperationError" ? "Password errata." : x.message === "rete" || x.name === "TypeError" ? "Non riesco a scaricare i dati: controlla la connessione." : "Non riesco ad aprire la pagina: aggiorna il browser.";
+    }
+  });
+
+  (async () => {
+    if (location.hash === "#esci") { await archivio("readwrite", s => s.delete("k")).catch(() => {}); return chiedi("Password dimenticata da questo dispositivo."); }
+    const chiave = await archivio("readonly", s => s.get("k")).catch(() => null);
+    if (!chiave) return chiedi();
+    try { const d = await scarica(); mostra(await apri(d, chiave), d, chiave); }
+    catch (x) { chiedi(x.name === "OperationError" ? "La password è cambiata: inseriscila di nuovo." : "Non riesco a scaricare i dati: controlla la connessione."); }
+  })();
+})();
+</script>
+</body>
+</html>
